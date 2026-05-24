@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Electron Electric Field Simulator</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: sans-serif;
+        }
+        canvas {
+            border: 1px solid #333;
+            background-color: #000;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.2);
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="simCanvas" width="800" height="600"></canvas>
+
+<script>
+const canvas = document.getElementById('simCanvas');
+const ctx = canvas.getContext('2d');
+
+// Constants
+const WIDTH = 800;
+const HEIGHT = 600;
+const ELECTRON_RADIUS = 15;
+const ELECTRON_SPEED = 320; // Pixels per second
+const DASH_SPEED = 200;     // Pixels per second
+const DASHES_PER_SECOND = 30; // Frequency of wave-front points
+const NUM_DIRECTIONS = 32;   // Number of field lines radiating out
+const DASH_WIDTH = 2;
+const PARTICLE_RADIUS = 10;
+const ARROW_LENGTH = 20;
+const MAX_PARTICLE_DISPLACEMENT = 10;
+
+const CYAN_RGB = { r: 0, g: 255, b: 255 };
+
+// Input State
+const keys = {};
+const particles = [];
+
+window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+canvas.addEventListener('mousedown', (e) => {
+    if (e.button === 0) {
+        const rect = canvas.getBoundingClientRect();
+        const mouseX = e.clientX - rect.left;
+        const mouseY = e.clientY - rect.top;
+        particles.push(new StationaryParticle(mouseX, mouseY));
+    }
+});
+
+class StationaryParticle {
+    constructor(x, y) {
+        this.base_x = x;
+        this.base_y = y;
+        this.x = x;
+        this.y = y;
+        this.vel_x = 0;
+        this.vel_y = 0;
+        this.force_x = 0;
+        this.force_y = 0;
+        this.mass = 1.0;
+        this.damping = 0.85;
+        this.spring_constant = 0.1;
+    }
+
+    updateFromDashes(dashes, dt) {
+        let nearby_field = 0;
+        let field_force_x = 0;
+        let field_force_y = 0;
+
+        for (let dash of dashes) {
+            let dx = this.x - dash.x;
+            let dy = this.y - dash.y;
+            let dist_sq = dx * dx + dy * dy;
+
+            if (dist_sq < 400) { 
+                let dist = dist_sq > 0 ? Math.sqrt(dist_sq) : 1;
+                let strength = (400 - dist_sq) / 400;
+                nearby_field += strength;
+
+                field_force_x += dash.x - this.x;
+                field_force_y += dash.y - this.y;
+            }
+        }
+
+        if (nearby_field > 0) {
+            let force_mag = Math.sqrt(field_force_x * field_force_x + field_force_y * field_force_y);
+            if (force_mag > 0) {
+                field_force_x = -(field_force_x / force_mag) * nearby_field * 5;
+                field_force_y = -(field_force_y / force_mag) * nearby_field * 5;
+            }
+        }
+
+        this.force_x = field_force_x;
+        this.force_y = field_force_y;
+
+        let spring_dx = this.base_x - this.x;
+        let spring_dy = this.base_y - this.y;
+        this.force_x += spring_dx * this.spring_constant;
+        this.force_y += spring_dy * this.spring_constant;
+
+        const dtSeconds = dt * 60;
+        this.vel_x += (this.force_x / this.mass) * dtSeconds;
+        this.vel_y += (this.force_y / this.mass) * dtSeconds;
+
+        this.vel_x *= Math.pow(this.damping, dtSeconds);
+        this.vel_y *= Math.pow(this.damping, dtSeconds);
+
+        this.x += this.vel_x * dtSeconds;
+        this.y += this.vel_y * dtSeconds;
+
+        let dx_from_base = this.x - this.base_x;
+        let dy_from_base = this.y - this.base_y;
+        let dist_from_base = Math.sqrt(dx_from_base * dx_from_base + dy_from_base * dy_from_base);
+
+        if (dist_from_base > MAX_PARTICLE_DISPLACEMENT) {
+            let scale = MAX_PARTICLE_DISPLACEMENT / dist_from_base;
+            this.x = this.base_x + dx_from_base * scale;
+            this.y = this.base_y + dy_from_base * scale;
+            this.vel_x *= 0.5;
+            this.vel_y *= 0.5;
+        }
+    }
+
+    draw(context) {
+        context.fillStyle = '#ff6464';
+        context.beginPath();
+        context.arc(this.x, this.y, PARTICLE_RADIUS, 0, Math.PI * 2);
+        context.fill();
+
+        context.strokeStyle = '#ffff64';
+        context.lineWidth = 2;
+        context.stroke();
+
+        context.beginPath();
+        context.moveTo(this.x - 5, this.y);
+        context.lineTo(this.x + 5, this.y);
+        context.stroke();
+
+        let force_mag = Math.sqrt(this.force_x * this.force_x + this.force_y * this.force_y);
+        if (force_mag > 0.1) {
+            let arrow_scale = Math.min(ARROW_LENGTH, force_mag * 0.5);
+            let end_x = this.x + (this.force_x / force_mag) * arrow_scale;
+            let end_y = this.y + (this.force_y / force_mag) * arrow_scale;
+
+            context.beginPath();
+            context.moveTo(this.x, this.y);
+            context.lineTo(end_x, end_y);
+            context.stroke();
+
+            let angle = Math.atan2(this.force_y, this.force_x);
+            let arrow_size = 6;
+            let left_x = end_x - arrow_size * Math.cos(angle - Math.PI / 6);
+            let left_y = end_y - arrow_size * Math.sin(angle - Math.PI / 6);
+            let right_x = end_x - arrow_size * Math.cos(angle + Math.PI / 6);
+            let right_y = end_y - arrow_size * Math.sin(angle + Math.PI / 6);
+
+            context.beginPath();
+            context.moveTo(end_x, end_y);
+            context.lineTo(left_x, left_y);
+            context.moveTo(end_x, end_y);
+            context.lineTo(right_x, right_y);
+            context.stroke();
+        }
+    }
+}
+
+class Electron {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.dash_timer = 0;
+        
+        // Setup continuous tracking streams for each directional line
+        this.streams = Array.from({ length: NUM_DIRECTIONS }, (_, i) => {
+            return {
+                angle: (2 * Math.PI * i) / NUM_DIRECTIONS,
+                points: []
+            };
+        });
+    }
+
+    // Direct helper to expose flat array for stationary particle collisions
+    get dashes() {
+        let allPoints = [];
+        for (let stream of this.streams) {
+            allPoints.push(...stream.points);
+        }
+        return allPoints;
+    }
+
+    move(dx, dy, dt) {
+        this.x = Math.max(ELECTRON_RADIUS, Math.min(WIDTH - ELECTRON_RADIUS, this.x + dx * dt));
+        this.y = Math.max(ELECTRON_RADIUS, Math.min(HEIGHT - ELECTRON_RADIUS, this.y + dy * dt));
+    }
+
+    emitPoints() {
+        for (let stream of this.streams) {
+            stream.points.unshift({
+                x: this.x,
+                y: this.y,
+                distance: 0,
+                alive: true
+            });
+        }
+    }
+
+    update(dt) {
+        this.dash_timer += dt;
+        const time_per_dash = 1 / DASHES_PER_SECOND;
+
+        if (this.dash_timer >= time_per_dash) {
+            this.emitPoints();
+            this.dash_timer %= time_per_dash;
+        }
+
+        // Update physics positions of all nodes along the line paths
+        for (let stream of this.streams) {
+            for (let p of stream.points) {
+                const moveStep = DASH_SPEED * dt;
+                p.distance += moveStep;
+                p.x += Math.cos(stream.angle) * moveStep;
+                p.y += Math.sin(stream.angle) * moveStep;
+
+                if (p.x < -50 || p.x > WIDTH + 50 || p.y < -50 || p.y > HEIGHT + 50) {
+                    p.alive = false;
+                }
+            }
+            stream.points = stream.points.filter(p => p.alive);
+        }
+    }
+
+    draw(context) {
+        context.lineWidth = DASH_WIDTH;
+
+        // Draw the field lines as continuous connected chains
+        for (let stream of this.streams) {
+            let prevX = this.x;
+            let prevY = this.y;
+
+            for (let p of stream.points) {
+                const alpha = Math.max(0, Math.min(1, 1 - (p.distance * 0.5) / 255));
+                context.strokeStyle = `rgba(${CYAN_RGB.r}, ${CYAN_RGB.g}, ${CYAN_RGB.b}, ${alpha})`;
+
+                context.beginPath();
+                context.moveTo(prevX, prevY);
+                context.lineTo(p.x, p.y);
+                context.stroke();
+
+                prevX = p.x;
+                prevY = p.y;
+            }
+        }
+
+        // Draw Electron
+        context.fillStyle = '#6496ff';
+        context.beginPath();
+        context.arc(this.x, this.y, ELECTRON_RADIUS, 0, Math.PI * 2);
+        context.fill();
+
+        context.strokeStyle = '#ffffff';
+        context.lineWidth = 2;
+        context.beginPath();
+        context.arc(this.x, this.y, ELECTRON_RADIUS, 0, Math.PI * 2);
+        context.stroke();
+
+        context.lineWidth = 3;
+        context.beginPath();
+        context.moveTo(this.x - 8, this.y);
+        context.lineTo(this.x + 8, this.y);
+        context.stroke();
+    }
+}
+
+// Simulation Setup
+const electron = new Electron(WIDTH / 2, HEIGHT / 2);
+let lastTime = performance.now();
+
+function gameLoop(currentTime) {
+    let dt = (currentTime - lastTime) / 1000;
+    if (dt > 0.1) dt = 0.1; 
+    lastTime = currentTime;
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    let dx = 0;
+    let dy = 0;
+    if (keys['ArrowLeft'])  dx = -ELECTRON_SPEED;
+    if (keys['ArrowRight']) dx = ELECTRON_SPEED;
+    if (keys['ArrowUp'])    dy = -ELECTRON_SPEED;
+    if (keys['ArrowDown'])  dy = ELECTRON_SPEED;
+
+    electron.move(dx, dy, dt);
+    electron.update(dt); 
+
+    for (let particle of particles) {
+        particle.updateFromDashes(electron.dashes, dt);
+    }
+
+    electron.draw(ctx);
+    for (let particle of particles) {
+        particle.draw(ctx);
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '16px sans-serif';
+    ctx.fillText("Arrow Keys: Move Electron", 10, 25);
+    ctx.fillText("Left Click: Add Particle", 10, 50);
+
+    requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+
+</body>
+</html>
